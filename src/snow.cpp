@@ -38,6 +38,7 @@ void Snow::layout(Desktop& desktop,POINT origin) {
     std::vector<Shelf> next;
     next.reserve(desktop.edges.size());
     for (auto edge:desktop.edges) {
+        if (edge.bar ? !cfg.taskbar : !cfg.frames) continue;
         OffsetRect(&edge.rect,-origin.x,-origin.y);
         Shelf s{edge.rect,0,edge.owner,edge.slot,edge.bar};
         for (const auto& old:shelves) {
@@ -47,7 +48,7 @@ void Snow::layout(Desktop& desktop,POINT origin) {
     }
     // Compare whole window sizes, not clipped ledges. Moving a window or
     // covering it with another one must not trigger a burst.
-    for (const auto& previous:windows) {
+    if (cfg.frames && cfg.bursts) for (const auto& previous:windows) {
         auto current=std::find_if(desktop.windows.begin(),desktop.windows.end(),
             [&](const WindowFrame& w){return w.owner==previous.owner;});
         bool gone=current==desktop.windows.end();
@@ -254,7 +255,8 @@ void Snow::tick(float dt,Pulse pulse) {
     time+=dt;
     bass+=(pulse.bass-bass)*(1-expf(-9*dt));
     float gust=9+13*sinf(.33f*time)+7*sinf(.71f*time+1.9f);
-    sweep();
+    if (cfg.sweep || radius) sweep();
+    else {lastX=mx; lastY=my;}
     moveBalls(dt);
     for (auto& s:shelves) {
         if (pulse.hit && s.depth>.4f) {
@@ -269,7 +271,7 @@ void Snow::tick(float dt,Pulse pulse) {
             weight*=weight;
             // Rotate the airflow around the pointer and ease it out at the rim.
             float spin=.032f*std::min(85.f,hypotf(dx,dy));
-            float impulse=dt*weight*(.6f+f.depth);
+            float impulse=cfg.gusts?dt*weight*(.6f+f.depth):0.f;
             f.vx+=(dx*15-y*spin)*impulse;
             f.vy+=(dy*10+x*spin)*impulse;
             if (radius && radius<20) {

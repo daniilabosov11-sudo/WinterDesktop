@@ -13,7 +13,7 @@ using Microsoft::WRL::ComPtr;
 struct Config {
     int count = 1500;
     float wind = 1;
-    bool audio = true;
+    bool audio = true, enabled=true, taskbar=true, frames=true, gusts=true, sweep=true, toys=true, bursts=true, autoPause=true;
     UINT color = 0xffffff, key = VK_PAUSE;
 };
 struct Edge { HWND owner; RECT rect; bool bar; int slot; };
@@ -77,6 +77,10 @@ class Snow {
     void sweep();
     void moveBalls(float dt);
 public:
+    void configure(Config c) {
+        cfg=c;
+        if (!cfg.toys) { balls.clear(); radius=0; }
+    }
     void reset(Config config,int w,int h,bool fill);
     void layout(Desktop& desktop,POINT origin);
     void mouse(float x,float y,int action);

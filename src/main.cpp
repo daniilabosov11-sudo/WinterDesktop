@@ -7,7 +7,22 @@
 #include <string>
 
 namespace {
-HWND window;
+HWND window,panel;
+std::wstring ini;
+struct Feature {const wchar_t* key; const wchar_t* title; bool Config::* flag;};
+constexpr Feature features[]={
+    {L"Enabled",L"Снегопад",&Config::enabled},
+    {L"TaskbarSnow",L"Сугробы на панели задач",&Config::taskbar},
+    {L"WindowSnow",L"Сугробы на окнах",&Config::frames},
+    {L"WindowBursts",L"Разлёт при закрытии и изменении окон",&Config::bursts},
+    {L"CursorWind",L"Ветер от курсора",&Config::gusts},
+    {L"BrushSnow",L"Сметать снег мышью",&Config::sweep},
+    {L"Snowballs",L"Снежки и снеговик",&Config::toys},
+    {L"AudioReactive",L"Реакция на звук",&Config::audio},
+    {L"AutoPause",L"Пауза в полноэкранном режиме",&Config::autoPause}
+};
+void showPanel();
+void refreshPanel();
 POINT origin;
 int width,height;
 Config cfg;
@@ -32,6 +47,7 @@ Config settings() {
     std::wstring file(path);
     file.resize(file.rfind(L'\\')+1);
     file+=L"config.ini";
+    ini=file;
     constexpr char defaults[]="[WinterDesktop]\r\nMaxParticles=1500\r\nWindStrength=1.0\r\n"
         "AudioReactive=true\r\nParticleColor=#FFFFFF\r\nBossKey=VK_PAUSE\r\n";
     auto handle=CreateFileW(file.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,0,nullptr);
@@ -50,7 +66,10 @@ Config settings() {
     c.count=std::clamp(_wtoi(read(L"MaxParticles",L"1500")),0,20000);
     float wind=wcstof(read(L"WindStrength",L"1.0"),nullptr);
     if (std::isfinite(wind)) c.wind=std::clamp(wind,-10.f,10.f);
-    c.audio=!_wcsicmp(read(L"AudioReactive",L"true"),L"true") || !wcscmp(buffer,L"1");
+    for (auto& f:features) {
+        read(f.key,L"true");
+        c.*f.flag=!_wcsicmp(buffer,L"true") || !wcscmp(buffer,L"1");
+    }
     read(L"ParticleColor",L"#FFFFFF");
     if (buffer[0]==L'#' && wcslen(buffer)==7 && wcsspn(buffer+1,L"0123456789ABCDEFabcdef")==6)
         c.color=wcstoul(buffer+1,nullptr,16);
@@ -69,8 +88,13 @@ void reset(bool fill) {
     Desktop copy=desktop;
     snow.layout(copy,origin);
 }
+void hide();
 void reload() {
     cfg=settings();
+    paused=!cfg.enabled;
+    demo=false;
+    if (paused) hide();
+    refreshPanel();
     UnregisterHotKey(window,1);
     if (!RegisterHotKey(window,1,MOD_NOREPEAT,cfg.key))
         warning(L"Boss key unavailable. Choose another key and reload.");
@@ -87,7 +111,7 @@ LRESULT CALLBACK hook(int code,WPARAM message,LPARAM data) {
     if (code==HC_ACTION && visible && !demo) {
         const auto pt=reinterpret_cast<MSLLHOOKSTRUCT*>(data)->pt;
         int action=0;
-        if (message==WM_LBUTTONDOWN && (GetAsyncKeyState(VK_SHIFT)&0x8000)) {
+        if (cfg.toys && message==WM_LBUTTONDOWN && (GetAsyncKeyState(VK_SHIFT)&0x8000)) {
             holding=true;
             action=1;
         } else if (message==WM_LBUTTONUP && holding) {
@@ -127,10 +151,11 @@ void tray(DWORD op) {
     Shell_NotifyIconW(op,&n);
     if (op==NIM_DELETE && icon) DestroyIcon(icon);
 }
+#include "panel.inl"
 void menu() {
     HMENU m=CreatePopupMenu();
     AppendMenuW(m,MF_STRING,Pause,paused?L"Resume":L"Pause");
-    AppendMenuW(m,MF_STRING,Preview,L"Snowman demo");
+    AppendMenuW(m,MF_STRING|(cfg.toys?0:MF_GRAYED),Preview,L"Snowman demo");
     AppendMenuW(m,MF_STRING,Clear,L"Clear Snow");
     AppendMenuW(m,MF_STRING,Reload,L"Reload Config");
     AppendMenuW(m,MF_STRING,Quit,L"Exit");
@@ -143,6 +168,7 @@ void menu() {
     switch (cmd) {
     case Pause: paused=!paused; if (paused) hide(); break;
     case Preview:
+        if (!cfg.toys) break;
         paused=false;
         frame=0;
         demoStart=GetTickCount64();
@@ -152,6 +178,7 @@ void menu() {
     case Reload: reload(); break;
     case Quit: PostQuitMessage(0); break;
     }
+    refreshPanel();
 }
 LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (taskbarCreated && msg==taskbarCreated) { tray(NIM_ADD); return 0; }
@@ -162,9 +189,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     case WM_HOTKEY:
         paused=!paused;
         if (paused) { hide(); reset(false); }
+        refreshPanel();
         return 0;
     case trayMessage:
-        if (l==WM_RBUTTONUP || l==WM_LBUTTONUP) menu();
+        if (l==WM_LBUTTONUP) showPanel();
+        if (l==WM_RBUTTONUP) menu();
         return 0;
     case WM_CLOSE: PostQuitMessage(0); return 0;
     }
@@ -204,6 +233,7 @@ void poll() {
     bool reported=SUCCEEDED(SHQueryUserNotificationState(&state));
     game=(reported && (state==QUNS_RUNNING_D3D_FULL_SCREEN || state==QUNS_PRESENTATION_MODE))
         || (fullscreen && (!reported || state==QUNS_BUSY || state==QUNS_ACCEPTS_NOTIFICATIONS));
+    game=game && cfg.autoPause;
     if (game && visible) hide();
     if (!paused && !game) {
         desktop=snapshot();
@@ -220,6 +250,7 @@ void run() {
     for (;;) {
         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
             if (msg.message==WM_QUIT) return;
+            if (panel && IsWindowVisible(panel) && IsChild(panel,msg.hwnd) && IsDialogMessageW(panel,&msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -231,7 +262,7 @@ void run() {
             previous=now;
             next=std::max(next+16666667ns,now+1ms);
             // Offer a click-free gesture so desktop icons and taskbar buttons stay idle.
-            bool chord=(GetAsyncKeyState(VK_LSHIFT)&0x8000) && (GetAsyncKeyState(VK_RSHIFT)&0x8000);
+            bool chord=cfg.toys && (GetAsyncKeyState(VK_LSHIFT)&0x8000) && (GetAsyncKeyState(VK_RSHIFT)&0x8000);
             if (!demo && !holding && keysHeld!=chord) {
                 POINT pt{};
                 GetCursorPos(&pt);
@@ -284,7 +315,10 @@ void run() {
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int) {
     demo=!wcscmp(args,L"--demo");
     HANDLE single=CreateMutexW(nullptr,FALSE,L"Local\\WinterDesktop.instance");
-    if (!single || GetLastError()==ERROR_ALREADY_EXISTS) return 1;
+    if (!single || GetLastError()==ERROR_ALREADY_EXISTS) {
+        if (auto other=FindWindowW(L"WinterSettings",nullptr)) PostMessageW(other,WM_APP+9,0,0);
+        return 1;
+    }
     // Older Windows 10 builds do not export the per-monitor V2 entry point.
     auto dpi=std::bit_cast<decltype(&SetProcessDpiAwarenessContext)>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDpiAwarenessContext"));
@@ -302,12 +336,15 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int) {
         warning(L"Cannot initialize the DirectComposition overlay.");
         return 1;
     }
+    bool requestedDemo=demo;
     reload();
+    demo=requestedDemo && cfg.toys && !paused;
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
     tray(NIM_ADD);
     HHOOK mouse=SetWindowsHookExW(WH_MOUSE_LL,hook,instance,0);
     if (!mouse) warning(L"Mouse interaction unavailable.");
     startDock();
+    if (!demo) showPanel();
     timeBeginPeriod(1);
     run();
     timeEndPeriod(1);
@@ -317,6 +354,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int) {
     tray(NIM_DELETE);
     UnregisterHotKey(window,1);
     renderer={};
+    if (panel) DestroyWindow(panel);
     DestroyWindow(window);
     CoUninitialize();
     CloseHandle(single);
