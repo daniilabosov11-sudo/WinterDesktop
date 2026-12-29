@@ -1,0 +1,5 @@
+.tools/
+build*/
+*.zip
+config.ini
+WinterDesktop.exe
