@@ -37,7 +37,7 @@ ULONGLONG demoStart=0;
 bool keysHeld,paused,game,holding,visible,resizePending;
 UINT taskbarCreated;
 constexpr UINT trayMessage=WM_APP+1;
-enum Command { Pause=1,Clear,Reload,Quit,Preview };
+enum Command { Pause=1,Clear,Reload,Quit,Preview,Shortcut };
 
 void warning(const wchar_t* message) {
     MessageBoxW(window,message,L"WinterDesktop",MB_OK|MB_ICONWARNING|MB_TOPMOST);
@@ -161,13 +161,42 @@ bool paintSnow() {
 }
 void poll();
 #include "panel.inl"
+void desktopShortcut() {
+    PWSTR folder=nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop,0,nullptr,&folder))) {
+        warning(L"Не удалось найти рабочий стол.");
+        return;
+    }
+    std::wstring path=std::wstring(folder)+L"\\WinterDesktop.lnk";
+    CoTaskMemFree(folder);
+    if (GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES) {
+        warning(L"Ярлык WinterDesktop уже существует. Чтобы создать новый, переименуйте старый.");
+        return;
+    }
+    wchar_t exe[MAX_PATH]{};
+    DWORD size=GetModuleFileNameW(nullptr,exe,MAX_PATH);
+    std::wstring dir=exe;
+    dir=dir.substr(0,dir.rfind(L'\\'));
+    ComPtr<IShellLinkW> link;
+    ComPtr<IPersistFile> file;
+    if (!size || size>=MAX_PATH ||
+        FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link))) ||
+        FAILED(link->SetPath(exe)) || FAILED(link->SetWorkingDirectory(dir.c_str())) ||
+        FAILED(link->SetIconLocation(exe,0)) || FAILED(link.As(&file)) ||
+        FAILED(file->Save(path.c_str(),TRUE))) {
+        warning(L"Не удалось создать ярлык WinterDesktop.");
+        return;
+    }
+    SHChangeNotify(SHCNE_CREATE,SHCNF_PATHW,path.c_str(),nullptr);
+}
 void menu() {
     HMENU m=CreatePopupMenu();
-    AppendMenuW(m,MF_STRING,Pause,paused?L"Resume":L"Pause");
-    AppendMenuW(m,MF_STRING|(cfg.toys?0:MF_GRAYED),Preview,L"Snowman demo");
-    AppendMenuW(m,MF_STRING,Clear,L"Clear Snow");
-    AppendMenuW(m,MF_STRING,Reload,L"Reload Config");
-    AppendMenuW(m,MF_STRING,Quit,L"Exit");
+    AppendMenuW(m,MF_STRING,Pause,paused?L"Продолжить":L"Пауза");
+    AppendMenuW(m,MF_STRING|(cfg.toys?0:MF_GRAYED),Preview,L"Демонстрация снеговика");
+    AppendMenuW(m,MF_STRING,Clear,L"Очистить снег");
+    AppendMenuW(m,MF_STRING,Reload,L"Перечитать настройки");
+    AppendMenuW(m,MF_STRING,Shortcut,L"Создать ярлык на рабочем столе");
+    AppendMenuW(m,MF_STRING,Quit,L"Выйти");
     POINT p{};
     GetCursorPos(&p);
     SetForegroundWindow(window);
@@ -185,6 +214,7 @@ void menu() {
         break;
     case Clear: demo=false; reset(false); break;
     case Reload: reload(); break;
+    case Shortcut: desktopShortcut(); break;
     case Quit: PostQuitMessage(0); break;
     }
     refreshPanel();

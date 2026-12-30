@@ -209,6 +209,9 @@ void showPanel() {
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
             nullptr,nullptr,wc.hInstance,nullptr);
         if (!panel) { warning(L"Не удалось открыть настройки."); return; }
+        static HICON panelSmallIcon=snowIcon();
+        SendMessageW(panel,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(wc.hIcon));
+        if (panelSmallIcon) SendMessageW(panel,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(panelSmallIcon));
         auto button=[&](int id,const wchar_t* text,int x,int y,int widthDip,int heightDip) {
             CreateWindowW(L"BUTTON",text,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
                 unit(x),unit(y),unit(widthDip),unit(heightDip),panel,
