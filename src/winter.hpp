@@ -13,7 +13,7 @@ using Microsoft::WRL::ComPtr;
 struct Config {
     int count = 1500;
     float wind = 1;
-    bool audio = true, enabled=true, taskbar=true, frames=true, gusts=true, sweep=true, toys=true, bursts=true, autoPause=true;
+    bool audio = true, enabled=true, overApps=true, taskbar=true, frames=true, gusts=true, sweep=true, toys=true, bursts=true, autoPause=true;
     UINT color = 0xffffff, key = VK_PAUSE;
 };
 struct Edge { HWND owner; RECT rect; bool bar; int slot; };
@@ -57,10 +57,11 @@ struct Renderer {
     bool present();
 };
 
-struct Flake { float x,y,vx,vy,r,phase; bool debris; float depth{},fall{},spin{}; };
+struct Flake { float x,y,vx,vy,r,phase; bool debris; float depth{},fall{},spin{}, drift{}, releaseY{-10000.f}; };
 struct Shelf { RECT rect; float depth; HWND owner; int slot; bool bar; };
 struct Ball { float x,y,vx,vy,r; int levels; };
 class Snow {
+    friend struct SnowTests;
     std::vector<Flake> flakes;
     std::vector<Shelf> shelves;
     std::vector<WindowFrame> windows;
@@ -70,6 +71,9 @@ class Snow {
     float width{},height{},time{},bass{},mx{},my{},dx{},dy{},radius{};
     float lastX{},lastY{},turnX{},turnTime{};
     int direction{},turns{};
+    double pending{};
+    bool hitPending{};
+    void step(float dt,Pulse pulse);
     unsigned seed=12345;
     float random();
     void spawn(Flake& f,bool anywhere=false);

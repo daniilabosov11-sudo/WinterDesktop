@@ -12,9 +12,10 @@ std::wstring ini;
 struct Feature {const wchar_t* key; const wchar_t* title; bool Config::* flag;};
 constexpr Feature features[]={
     {L"Enabled",L"Снегопад",&Config::enabled},
+    {L"SnowOverApps",L"Снег поверх приложений",&Config::overApps},
     {L"TaskbarSnow",L"Сугробы на панели задач",&Config::taskbar},
     {L"WindowSnow",L"Сугробы на окнах",&Config::frames},
-    {L"WindowBursts",L"Разлёт при закрытии и изменении окон",&Config::bursts},
+    {L"WindowBursts",L"Разлёт снега с окон и панели задач",&Config::bursts},
     {L"CursorWind",L"Ветер от курсора",&Config::gusts},
     {L"BrushSnow",L"Сметать снег мышью",&Config::sweep},
     {L"Snowballs",L"Снежки и снеговик",&Config::toys},
@@ -124,19 +125,8 @@ LRESULT CALLBACK hook(int code,WPARAM message,LPARAM data) {
     return CallNextHookEx(nullptr,code,message,data);
 }
 HICON snowIcon() {
-    // A monochrome, pixel-aligned snowflake with a transparent background.
-    BYTE mask[32], pixels[32]{};
-    memset(mask,0xff,sizeof(mask));
-    for (int y=0;y<16;++y) for (int x=0;x<16;++x) {
-        int a=abs(2*x-15), b=abs(2*y-15);
-        if (a==1 || b==1 || (a==b && a<=11) ||
-            (a+b==12 && std::min(a,b)<=3)) {
-            int i=2*y+x/8;
-            pixels[i]|=BYTE(128>>(x%8));
-            mask[i]=BYTE(~pixels[i]);
-        }
-    }
-    return CreateIcon(nullptr,16,16,1,1,mask,pixels);
+    return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101),
+        IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR));
 }
 void tray(DWORD op) {
     static HICON icon=snowIcon();
@@ -151,6 +141,25 @@ void tray(DWORD op) {
     Shell_NotifyIconW(op,&n);
     if (op==NIM_DELETE && icon) DestroyIcon(icon);
 }
+bool paintSnow() {
+    renderer.begin(cfg.color);
+    snow.draw(renderer);
+    if (!cfg.overApps) {
+        // Clear the whole effect inside visible app frames, including glow and debris.
+        auto* dc=renderer.context.Get();
+        for (const auto& app:desktop.windows) {
+            RECT r=app.bounds;
+            if (IsRectEmpty(&r)) continue;
+            OffsetRect(&r,-origin.x,-origin.y);
+            dc->PushAxisAlignedClip(D2D1::RectF(float(r.left),float(r.top),
+                float(r.right),float(r.bottom)),D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->Clear(D2D1::ColorF(0.f,0.f,0.f,0.f));
+            dc->PopAxisAlignedClip();
+        }
+    }
+    return renderer.present();
+}
+void poll();
 #include "panel.inl"
 void menu() {
     HMENU m=CreatePopupMenu();
@@ -255,10 +264,11 @@ void run() {
             DispatchMessageW(&msg);
         }
         auto now=Clock::now();
-        if (now>=check) { poll(); check=now+((paused || game)?250ms:80ms); }
+        if (now>=check) { poll(); check=now+((paused || game)?250ms:
+            ((GetAsyncKeyState(VK_LBUTTON)&0x8000)?16ms:(cfg.overApps?65ms:33ms))); }
         if (resizePending && !setup()) { warning(L"Cannot recreate graphics device."); return; }
         if (!paused && !game && now>=next) {
-            float dt=std::clamp(duration<float>(now-previous).count(),.001f,.05f);
+            float dt=std::clamp(duration<float>(now-previous).count(),0.f,.1f);
             previous=now;
             next=std::max(next+16666667ns,now+1ms);
             // Offer a click-free gesture so desktop icons and taskbar buttons stay idle.
@@ -297,15 +307,14 @@ void run() {
                 ++frame;
             }
             snow.tick(dt,cfg.audio ? audio.sample() : Pulse{});
-            renderer.begin(cfg.color);
-            snow.draw(renderer);
-            if (!renderer.present()) { resizePending=true; continue; }
+            if (!paintSnow()) { resizePending=true; continue; }
             if (!visible) {
                 SetWindowPos(window,HWND_TOPMOST,0,0,0,0,
                     SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
                 visible=true;
             }
         }
+        if (paused || game) previous=Clock::now();
         auto until=paused || game ? check : std::min(check,next);
         auto wait=ceil<milliseconds>(until-Clock::now()).count();
         if (wait>0) MsgWaitForMultipleObjectsEx(0,nullptr,DWORD(wait),QS_ALLINPUT,MWMO_INPUTAVAILABLE);
@@ -326,6 +335,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int) {
     if (FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 1;
     WNDCLASSW wc{};
     wc.hInstance=instance;
+    wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(101));
     wc.lpfnWndProc=proc;
     wc.lpszClassName=L"WinterDesktop";
     RegisterClassW(&wc);

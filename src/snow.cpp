@@ -18,6 +18,8 @@ void Snow::reset(Config config,int w,int h,bool fill) {
     width=float(w);
     height=float(h);
     radius=dx=dy=bass=0;
+    pending=0;
+    hitPending=false;
     POINT cursor{};
     GetCursorPos(&cursor);
     mx=float(cursor.x-GetSystemMetrics(SM_XVIRTUALSCREEN));
@@ -46,21 +48,44 @@ void Snow::layout(Desktop& desktop,POINT origin) {
         }
         next.push_back(s);
     }
-    // Compare whole window sizes, not clipped ledges. Moving a window or
-    // covering it with another one must not trigger a burst.
+    // Compare the actual dock surfaces, independent of occlusion by other windows.
+    for (auto& bar:desktop.bars) OffsetRect(&bar,-origin.x,-origin.y);
+    if (cfg.taskbar && cfg.bursts) for (const auto& old:shelves) {
+        if (!old.bar || old.depth<=.05f) continue;
+        auto kept=std::find_if(next.begin(),next.end(),[&](const Shelf& s){
+            return s.owner==old.owner && s.slot==old.slot;
+        });
+        // A covering window can remove the ledge before auto-hide moves the tray.
+        if (kept!=next.end()) {
+            if (kept->rect.top<=old.rect.top) continue;
+            kept->depth=0;
+        }
+        // Launch from the last visible position, even if the dock is now off-screen.
+        int count=int(old.depth*1.6f+random());
+        while (count-- && !flakes.empty()) {
+            auto& f=flakes[seed%flakes.size()];
+            float z=random();
+            f={old.rect.left+random()*(old.rect.right-old.rect.left),
+               old.rect.top-random()*old.depth,(random()-.5f)*240,
+               -95-random()*115-45*(1-z),.75f+z*1.9f,random()*6,true,z,0,0,0,float(old.rect.top)};
+        }
+    }
+    // Whole frames distinguish motion from changes in exposed ledge segments.
     if (cfg.frames && cfg.bursts) for (const auto& previous:windows) {
         auto current=std::find_if(desktop.windows.begin(),desktop.windows.end(),
             [&](const WindowFrame& w){return w.owner==previous.owner;});
         bool gone=current==desktop.windows.end();
-        if (gone && IsWindow(previous.owner)) {
-            if (IsIconic(previous.owner) || IsWindowVisible(previous.owner)) continue;
-        }
+        // Minimized windows still have a valid, visible HWND. Use the last snapshot.
+        if (gone && IsWindow(previous.owner) && !IsIconic(previous.owner) &&
+            IsWindowVisible(previous.owner)) continue;
         RECT a=previous.bounds,b=gone?a:current->bounds;
         float dw=float((b.right-b.left)-(a.right-a.left));
         float dh=float((b.bottom-b.top)-(a.bottom-a.top));
         float change=hypotf(dw,dh);
+        bool moving=!gone && change<1;
+        if (moving) change=hypotf(float(b.left-a.left),float(b.top-a.top));
         if (!gone && change<1) continue;
-        float power=gone?1.f:1.f-expf(-change/88.f);
+        float power=gone?1.f:1.f-expf(-change/(moving?38.f:88.f));
         for (const auto& old:shelves) {
             if (old.bar || old.owner!=previous.owner || old.depth<=.05f) continue;
             float x=(old.rect.left+old.rect.right)*.5f;
@@ -76,20 +101,20 @@ void Snow::layout(Desktop& desktop,POINT origin) {
                 }
             }
             // Send heavier clumps outward, with a lighter spray above the frame.
-            int count=int(lost*1.65f+random());
+            int count=int(lost*2.1f+random());
             float push=gone?side*125:std::clamp((side<0?b.left-a.left:b.right-a.right)*3.f,-145.f,145.f);
+            if (moving) push=std::clamp((a.left-b.left)*4.f,-165.f,165.f)+side*42;
             while (count-- && !flakes.empty()) {
                 auto& f=flakes[seed%flakes.size()];
                 float z=random();
                 f={x+(random()-.5f)*(old.rect.right-old.rect.left),
                    old.rect.top-random()*old.depth,push+(random()-.5f)*175,
-                   -32-(1-z)*145*power-random()*58,.8f+z*2.1f,random()*6,true,z};
+                   -68-(1-z)*145*power-random()*75,.8f+z*2.1f,random()*6,true,z,0,0,0,float(old.rect.top)};
             }
         }
     }
     windows=std::move(desktop.windows);
     shelves.swap(next);
-    for (auto& bar:desktop.bars) OffsetRect(&bar,-origin.x,-origin.y);
     bars.swap(desktop.bars);
     // Drop resting stacks when the dock shrinks or hides beneath them.
     for (auto& b:balls) if (b.levels>0) {
@@ -107,7 +132,7 @@ void Snow::scatter(float x,float y,int n) {
     while (n-- && !flakes.empty()) {
         auto& f=flakes[seed%flakes.size()];
         f={x+random()*14-7,y,random()*290-145,random()*205-175,
-           1+random()*2,random()*6,true};
+           1+random()*2,random()*6,true,random(),0,0,0,y};
     }
 }
 // Sweep the entire cursor path once per frame, including fast flicks.
@@ -137,7 +162,7 @@ void Snow::sweep() {
             auto& f=flakes[seed%flakes.size()];
             float life=random();
             f={x+random()*22-11,y,u/length*speed+(random()-.5f)*185,
-               -55-life*115-speed*.55f,.75f+random()*1.55f,random()*6,true,life};
+               -55-life*115-speed*.55f,.75f+random()*1.55f,random()*6,true,life,0,0,0,float(s.rect.top)};
         }
     }
     lastX=mx;
@@ -252,9 +277,21 @@ void Snow::moveBalls(float dt) {
                                             b.x < -32 || b.x>width+32;});
 }
 void Snow::tick(float dt,Pulse pulse) {
+    // Keep collision, packing and cursor response on the same clock on slow displays.
+    constexpr double interval=1.0/60.0;
+    pending+=std::clamp(double(dt),0.0,0.1);
+    hitPending|=pulse.hit;
+    while (pending+1e-9>=interval) {
+        step(float(interval),{pulse.bass,hitPending});
+        hitPending=false;
+        pending-=interval;
+    }
+}
+void Snow::step(float dt,Pulse pulse) {
     time+=dt;
     bass+=(pulse.bass-bass)*(1-expf(-9*dt));
-    float gust=9+13*sinf(.33f*time)+7*sinf(.71f*time+1.9f);
+    float gust=3+15*sinf(.33f*time)+9*sinf(.71f*time+1.9f);
+    float front=.8f*time+1.3f*sinf(.31f*time);
     if (cfg.sweep || radius) sweep();
     else {lastX=mx; lastY=my;}
     moveBalls(dt);
@@ -284,33 +321,65 @@ void Snow::tick(float dt,Pulse pulse) {
                 }
             }
         }
+        float oldX=f.x;
         float before=f.y+f.r;
         f.vx*=1-1.6f*dt;
-        if (f.debris) f.vy+=370*dt;
+        if (f.debris) {
+            // Powder slows sooner than dense clumps.
+            float drag=2.8f-1.65f*f.depth;
+            f.vy+=(370-drag*f.vy)*dt;
+        }
         float z=f.depth;
         float sway=time*(.55f+.5f*z+.23f*f.spin)+f.phase;
         // Nearby flakes share the air current but tumble independently.
         float wave=sinf(.004f*f.y+.002f*f.x-.65f*time);
-        float air=(gust+12*wave+15*sinf(sway)+5*sinf(1.83f*sway))*(.32f+.9f*z);
+        float eddy=sinf(.009f*f.x-.005f*f.y-front);
+        float air=(gust+16*wave+12*eddy+14*sinf(sway)+5*sinf(1.83f*sway))*(.32f+.9f*z);
+        // Light flakes follow changing currents more quickly.
+        f.drift+=(cfg.wind*air-f.drift)*dt*(5.6f-3.4f*z);
         if (!f.debris) {
-            float target=f.fall*(1+.14f*cosf(sway)+.08f*wave);
+            float target=f.fall*(1+.14f*cosf(sway)+.08f*wave)-std::min(cfg.wind,2.f)*eddy*wave*10;
             f.vy+=(target-f.vy)*(1-expf(-2.7f*dt));
         }
-        f.x+=dt*(f.vx+cfg.wind*air+bass*23*z*sinf(time*19+f.phase));
+        f.x+=dt*(f.vx+f.drift+bass*23*z*sinf(time*19+f.phase));
         f.y+=dt*f.vy;
-        if (f.x<0) f.x+=width;
-        if (f.x>=width) f.x-=width;
+        if (f.x<0) { f.x+=width; oldX+=width; }
+        if (f.x>=width) { f.x-=width; oldX-=width; }
         if (f.y>height+12) { spawn(f); continue; }
-        if (f.debris || f.y<0) continue;
+        float after=f.y+f.r;
+        if (after<=before || after<0) continue;
+        Shelf* landing=nullptr;
+        float nearest=2;
         for (auto& s:shelves) {
+            if (s.rect.top<before || s.rect.top>after+16) continue;
+            // Swept contact with the first lower ledge, even after a fast flick.
+            if (f.debris && s.rect.top<=f.releaseY+4) continue;
             float top=s.rect.top-s.depth;
-            if (f.x>=s.rect.left && f.x<s.rect.right &&
-                before<=top && f.y+f.r>=top) {
-                s.depth=std::min((s.bar?13.f:8.f)+2.f*sinf(s.slot*.037f),s.depth+f.r*.52f);
-                spawn(f);
-                break;
+            if (before>top || after<top) continue;
+            float t=(top-before)/(after-before);
+            float contactX=oldX+t*(f.x-oldX);
+            if (t<nearest && contactX>=s.rect.left && contactX<s.rect.right) {
+                nearest=t;
+                landing=&s;
             }
         }
+        if (landing) {
+            auto& s=*landing;
+            float cap=(s.bar?11.f:6.5f)+2.1f*sinf(s.slot*.011f)+1.25f*sinf(s.slot*.037f);
+            float amount=f.r*(f.debris?.28f:.52f);
+            s.depth+=std::min(amount,std::max(0.f,cap-s.depth));
+            spawn(f);
+        }
+    }
+    // Snow slips down steep slopes only within a continuous surface.
+    for (size_t i=1;i<shelves.size();++i) {
+        auto& a=shelves[i-1];
+        auto& b=shelves[i];
+        if (a.owner!=b.owner || a.rect.right!=b.rect.left || a.rect.top!=b.rect.top) continue;
+        float slope=a.depth-b.depth;
+        float flow=(slope-std::clamp(slope,-2.f,2.f))*dt*1.8f;
+        a.depth-=flow;
+        b.depth+=flow;
     }
     dx*=expf(-14*dt);
     dy*=expf(-14*dt);
@@ -320,7 +389,7 @@ void Snow::draw(Renderer& r) {
         float z=f.depth;
         float shimmer=.5f+.5f*sinf(time*(1.1f+f.spin)+f.phase);
         float a=f.r*(1.12f+.19f*shimmer);
-        float light=f.debris?.68f:(.19f+.51f*z)*(.75f+.25f*shimmer);
+        float light=f.debris?.9f:(.19f+.51f*z)*(.75f+.25f*shimmer);
         auto sprite=[&](float size,float opacity) {
             auto box=D2D1::RectF(f.x-size,f.y-size,f.x+size,f.y+size);
             if (r.dot) r.context->DrawBitmap(r.dot.Get(),box,opacity,D2D1_INTERPOLATION_MODE_LINEAR);
@@ -348,39 +417,39 @@ void Snow::draw(Renderer& r) {
     for (const auto& s:shelves) if (s.depth>.05f) {
         float x=(s.rect.left+s.rect.right)*.5f,w=(s.rect.right-s.rect.left)*.5f;
         float y=float(s.rect.top),h=s.depth;
-        if (s.bar) {
-            // Interpolate neighbouring depths, keeping the base flush with the ledge.
-            auto index=&s-shelves.data();
-            auto neighbour=[&](int dir) {
-                auto j=index+dir;
-                if (j<0 || size_t(j)>=shelves.size()) return 0.f;
-                const auto& other=shelves[j];
-                if (other.owner!=s.owner || other.rect.top!=s.rect.top ||
-                    (dir<0 ? other.rect.right!=s.rect.left : other.rect.left!=s.rect.right)) return 0.f;
-                return (h+other.depth)*.5f;
+        // Join only adjacent spans. Texture follows the frame as it moves.
+        auto index=&s-shelves.data();
+        auto neighbour=[&](int dir) {
+            auto j=index+dir;
+            if (j<0 || size_t(j)>=shelves.size()) return 0.f;
+            const auto& other=shelves[j];
+            if (other.owner!=s.owner || other.rect.top!=s.rect.top ||
+                (dir<0 ? other.rect.right!=s.rect.left : other.rect.left!=s.rect.right)) return 0.f;
+            return (h+other.depth)*.5f;
+        };
+        float left=neighbour(-1),right=neighbour(1);
+        auto shade=D2D1::ColorF(snowColor.r*.65f,snowColor.g*.79f,snowColor.b*.94f);
+        for (LONG p=s.rect.left;p<s.rect.right;p+=3) {
+            LONG end=std::min(p+3,s.rect.right);
+            float t=((p+end)*.5f-x)/w;
+            float edge=t<0 ? left : right;
+            float u=fabsf(t);
+            float level=h+(edge-h)*u*u*(3-2*u);
+            float q=float((s.slot&65535)+p-s.rect.left);
+            level*=.94f+.055f*sinf(q*.073f)+.032f*sinf(q*.21f);
+            if (level<.1f) continue;
+            auto fill=[&](float top,float bottom,D2D1_COLOR_F color,float opacity) {
+                r.brush->SetColor(color);
+                r.brush->SetOpacity(opacity);
+                r.context->FillRectangle(D2D1::RectF(float(p),top,float(end),bottom),r.brush.Get());
             };
-            float left=neighbour(-1),right=neighbour(1);
-            r.brush->SetOpacity(.97f);
-            for (LONG p=s.rect.left;p<s.rect.right;p+=3) {
-                LONG end=std::min(p+3,s.rect.right);
-                float t=((p+end)*.5f-x)/w;
-                float edge=t<0 ? left : right;
-                float level=h+(edge-h)*t*t;
-                level*=.90f+.055f*sinf(p*.073f)+.035f*sinf(p*.19f);
-                auto column=D2D1::RectF(float(p),y-level,float(end),y+1);
-                r.context->FillRectangle(column,r.brush.Get());
-            }
-            continue;
+            fill(y-level,y,shade,.93f);
+            fill(y-level,y-level*(.20f+.07f*sinf(q*.08f)),snowColor,.86f);
+            if (level>3) fill(y-level,y-level+1.1f,D2D1::ColorF(0xffffffu),.64f);
         }
-        // A cool underside, overlapping powder ridges and a bright crest.
-        r.brush->SetColor(D2D1::ColorF(0x759ac5u));
-        r.oval(x,y-.23f*h,w*1.32f,h*.43f,.52f);
-        r.brush->SetColor(snowColor);
-        r.oval(x,y-.39f*h,w*1.34f,h*.5f,.96f);
-        r.oval(x-w*.31f,y-.61f*h,w*.77f,h*.42f,.98f);
-        r.oval(x+w*.49f,y-.49f*h,w*.59f,h*.37f,.92f);
-
     }
+    r.brush->SetColor(snowColor);
+    r.brush->SetOpacity(1);
     if (radius) {
         auto tint=r.brush->GetColor();
         r.brush->SetColor(D2D1::ColorF(0x90b9dfu));
